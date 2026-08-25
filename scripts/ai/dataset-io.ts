@@ -7,7 +7,7 @@
  *
  * Falls back to legacy whole-file JSON for files written before this format.
  */
-import { createReadStream, createWriteStream, mkdirSync, readFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -29,7 +29,9 @@ export async function writeSamplesNdjson(
 	mkdirSync(dirname(path), { recursive: true });
 	const stream = createWriteStream(path);
 
-	stream.write(JSON.stringify({ version: 1, totalSamples: samples.length, ...header }) + '\n');
+	const { totalSamples, ...rest } = header;
+	void totalSamples;
+	stream.write(JSON.stringify({ version: 1, totalSamples: samples.length, ...rest }) + '\n');
 
 	for (const sample of samples) {
 		const flushed = stream.write(JSON.stringify(sample) + '\n');
@@ -43,6 +45,94 @@ export async function writeSamplesNdjson(
 		stream.on('finish', resolve);
 		stream.on('error', reject);
 	});
+}
+
+/**
+ * Append samples to an existing dataset buffer, dropping the oldest samples
+ * when the total would exceed `maxSamples` (FIFO replay buffer).
+ *
+ * Reads the existing file (NDJSON or legacy whole-file JSON), merges the new
+ * samples at the end, trims from the oldest, and rewrites the buffer in NDJSON
+ * format with an up-to-date `totalSamples` header.
+ *
+ * Returns { keptExisting, dropped, added, total }.
+ */
+export async function appendSamplesNdjson(
+	path: string,
+	samples: TrainingSample[],
+	maxSamples: number
+): Promise<{ keptExisting: number; dropped: number; added: number; total: number }> {
+	mkdirSync(dirname(path), { recursive: true });
+
+	let existing: TrainingSample[] = [];
+	if (existsSync(path)) {
+		existing = loadExistingSamples(path);
+	}
+
+	const added = samples.length;
+	const merged = [...existing, ...samples];
+	const dropped = Math.max(0, merged.length - maxSamples);
+	const keptExisting = Math.max(0, existing.length - dropped);
+	const toWrite = merged.slice(dropped);
+
+	const stream = createWriteStream(path);
+	stream.write(
+		JSON.stringify({
+			version: 1,
+			totalSamples: toWrite.length,
+			buffer: { maxSamples, added, droppedAtTrim: dropped, lastAppendAt: new Date().toISOString() }
+		}) + '\n'
+	);
+
+	for (const sample of toWrite) {
+		const flushed = stream.write(JSON.stringify(sample) + '\n');
+		if (!flushed) {
+			await new Promise<void>((res) => stream.once('drain', res));
+		}
+	}
+
+	await new Promise<void>((resolve, reject) => {
+		stream.end();
+		stream.on('finish', resolve);
+		stream.on('error', reject);
+	});
+
+	return { keptExisting, dropped, added, total: toWrite.length };
+}
+
+/**
+ * Load existing samples from either the legacy NDJSON / compact whole-file JSON
+ * or the pretty-printed legacy JSON. Returns [] when nothing was found.
+ */
+function loadExistingSamples(path: string): TrainingSample[] {
+	const raw = readFileSync(path, 'utf8');
+	if (!raw.trim()) return [];
+
+	// Whole-file JSON (legacy compact or pretty-printed).
+	try {
+		const parsed = JSON.parse(raw) as WithSamples;
+		return parsed.samples ?? [];
+	} catch {
+		// not a single JSON document — fall through to NDJSON
+	}
+
+	// NDJSON: first line is a header, then one JSON per line.
+	const lines = raw.split('\n');
+	const samples: TrainingSample[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i].trim();
+		if (!line) continue;
+		try {
+			const parsed = JSON.parse(line) as TrainingSample;
+			// Skip the header line (it has no `encoded` array)
+			if (Array.isArray((parsed as TrainingSample).encoded)) {
+				samples.push(parsed);
+			}
+		} catch {
+			// skip malformed
+		}
+	}
+	return samples;
 }
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────

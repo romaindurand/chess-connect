@@ -15,9 +15,18 @@ progression, et les corrections recommandées.
 
 ---
 
-## 1. Pas de mémoire d'accumulation (replay buffer) — le plus grave
+## 1. Pas de mémoire d'accumulation (replay buffer) — le plus grave — ✅ résolu
 
 **Symptôme :** l'IA « réapprend zéro » à chaque itération d'entraînement.
+
+**Statut :** résolu — le buffer `artifacts/ai/self-play.json` est désormais **cumulatif** (FIFO).
+`scripts/ai/self-play.ts` et `scripts/ai/reanalyse-games.ts` appellent
+`appendSamplesNdjson(path, samples, MAX_BUFFER_SAMPLES)` (voir
+`scripts/ai/dataset-io.ts`), qui fusionne les nouveaux samples à la fin du buffer, expire les
+plus anciens au-delà du plafond (50 k samples par défaut), et réécrit l'en-tête
+`totalSamples`. Le flag `--overwrite` restaure l'ancien comportement (dataset entièrement
+remplacé), et `scripts/ai/dataset-io.spec.ts` couvre les cas (nouveau buffer, append,
+expiration FIFO, migration du format JSON legacy en un seul fichier).
 
 **Cause :**
 
@@ -124,7 +133,7 @@ que le réseau voie les mêmes positions que celles où il sera interrogé en je
 
 ## Corrections prioritaires (par ordre de rendement)
 
-1. **Buffer d'accu­mulation** (point 1) — le bénéfice le plus grand pour l'effort.
+1. ~~**Buffer d'accumulation** (point 1)~~ — **résolu**.
 2. **Teacher plus fort** : 100+ simulations + température en collecte (points 2 et 4).
 3. **Cible de value discriminante** avec discount (point 3).
 4. **Split de validation + early stopping** dans `scripts/ai/train-network.ts`, pour éviter
