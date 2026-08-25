@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import type { RecordedGame } from '../../src/lib/server/ai/game-recorder';
 import { replayGameWithMctsTargets } from '../../src/lib/server/ai/reanalysis';
 import type { TrainingSample } from '../../src/lib/server/ai/training';
-import { readSamplesNdjson, writeSamplesNdjson } from './dataset-io';
+import { appendSamplesNdjson, readSamplesNdjson, writeSamplesNdjson } from './dataset-io';
 
 function readArg(name: string, fallback: string): string {
 	const raw = process.argv.find((arg) => arg.startsWith(`--${name}=`));
@@ -65,7 +65,10 @@ const gamesFiles = readMultiArg('games');
 const defaultRecorded = 'artifacts/ai/recorded-games.jsonl';
 const inputFiles = gamesFiles.length > 0 ? gamesFiles : [defaultRecorded];
 const baseDataset = resolve(readArg('base', 'artifacts/ai/self-play.json'));
-const outputFile = resolve(readArg('output', 'artifacts/ai/training-data.json'));
+const outputFile = resolve(readArg('output', 'artifacts/ai/self-play.json'));
+// Replay buffer cap (FIFO) — keep consistent with scripts/ai/self-play.ts.
+const MAX_BUFFER_SAMPLES = 50_000;
+const overwrite = process.argv.includes('--overwrite');
 const simulations = readNumberArg('simulations', 32);
 const maxGames = readNumberArg('max-games', Number.MAX_SAFE_INTEGER);
 const maxSamplesPerGame = readNumberArg('max-samples-per-game', Number.MAX_SAFE_INTEGER);
@@ -113,17 +116,25 @@ for (let i = 0; i < recordedGames.length; i++) {
 }
 process.stdout.write('\n');
 
-const allSamples = [...baseSamples, ...reanalyzedSamples];
+const reanalyzedSamplesCount = reanalyzedSamples.length;
 const summary = {
 	baseSamples: baseSamples.length,
-	reanalyzedSamples: reanalyzedSamples.length,
-	totalSamples: allSamples.length,
+	reanalyzedSamples: reanalyzedSamplesCount,
 	recordedGames: recordedGames.length,
 	simulations,
 	maxSamplesPerGame
 };
 
-await writeSamplesNdjson(outputFile, { summary }, allSamples);
+if (overwrite) {
+	const allSamples = [...baseSamples, ...reanalyzedSamples];
+	await writeSamplesNdjson(outputFile, { summary, totalSamples: allSamples.length }, allSamples);
+} else {
+	// Buffer already contains baseSamples → only append the new samples.
+	const result = await appendSamplesNdjson(outputFile, reanalyzedSamples, MAX_BUFFER_SAMPLES);
+	summary.appended = result.added;
+	summary.dropped = result.dropped;
+	summary.totalSamples = result.total;
+}
 
 console.table(summary);
-console.log(`Dataset écrit dans ${outputFile} (${allSamples.length} samples, format NDJSON)`);
+console.log(`Dataset écrit dans ${outputFile}`);

@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import path from 'node:path';
 
-import { writeSamplesNdjson } from './dataset-io';
+import { appendSamplesNdjson, writeSamplesNdjson } from './dataset-io';
 import { runSelfPlayBatch } from '../../src/lib/server/ai/training';
 import { ModelManager } from '../../src/lib/server/ai/model';
 import { initializeBestRuntimeBackend } from '../../src/lib/server/ai/tf-runtime';
@@ -29,6 +29,11 @@ const games = readNumberArg('games', 32);
 const maxPlies = readNumberArg('max-plies', 64);
 const concurrency = readNumberArg('concurrency', 5);
 const outFile = path.resolve('artifacts/ai/self-play.json');
+// Replay buffer cap for the dataset NDJSON. Bumped when new samples overflow
+// the buffer, the oldest samples are dropped (FIFO) so the file never grows
+// unbounded. Set to a very large number to disable trimming.
+const MAX_BUFFER_SAMPLES = 50_000;
+const overwrite = process.argv.includes('--overwrite');
 
 // Initialize TensorFlow runtime and load model
 const runtimeBackend = await initializeBestRuntimeBackend();
@@ -67,7 +72,19 @@ const report = await runSelfPlayBatch({
 process.stdout.write('\n');
 
 mkdirSync(dirname(outFile), { recursive: true });
-await writeSamplesNdjson(outFile, { summary: report.summary, games: report.games }, report.samples);
+if (overwrite) {
+	await writeSamplesNdjson(
+		outFile,
+		{ summary: report.summary, games: report.games },
+		report.samples
+	);
+} else {
+	const result = await appendSamplesNdjson(outFile, report.samples, MAX_BUFFER_SAMPLES);
+	console.log(
+		`Replay buffer: ${result.added} ajoutés, ${result.keptExisting} conservés, ` +
+			`${result.dropped} expirés (max ${MAX_BUFFER_SAMPLES})`
+	);
+}
 
 console.table(report.summary);
-console.log(`Dataset écrit dans ${outFile} (${report.samples.length} samples, format NDJSON)`);
+console.log(`Dataset écrit dans ${outFile}`);
